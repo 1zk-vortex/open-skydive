@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Generate OpenSkydive's macOS AppIcon.icns from the brand Drop geometry.
+// Generate OpenSkydive's macOS AppIcon.icns from the parachute mark.
 // Usage: swift app/scripts/make_icon.swift [output.icns]
 import AppKit
 import CoreGraphics
@@ -97,7 +97,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.setLineWidth(max(1.0, s * 0.008))
     ctx.strokePath()
 
-    // Official OpenSkydive DropShape geometry (28x28 box: tip (3,3), tangent (18.43,7.34), circle (16,16) r=9).
+    // Parachute geometry on a 28x28 box.
     let dropBoxSize = box.width * 0.72
     let dropOrigin = CGPoint(
         x: box.midX - dropBoxSize * 0.50,
@@ -108,14 +108,18 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
         CGPoint(x: dropOrigin.x + x * k, y: dropOrigin.y + y * k)
     }
 
+    // Parachute mark: canopy (half disc), three lines, jumper.
     let dropPath = CGMutablePath()
-    dropPath.move(to: pt(3, 3))
-    dropPath.addLine(to: pt(18.43, 7.34))
-    let c = pt(16, 16)
-    let a0 = atan2(7.34 - 16.0, 18.43 - 16.0)
-    let a1 = atan2(18.43 - 16.0, 7.34 - 16.0)
-    dropPath.addArc(center: c, radius: 9.0 * k, startAngle: a0, endAngle: a1, clockwise: false)
+    let canopyC = pt(14, 12)
+    dropPath.addArc(center: canopyC, radius: 11 * k, startAngle: .pi, endAngle: 0, clockwise: false)
     dropPath.closeSubpath()
+    let lines = CGMutablePath()
+    for x in [CGFloat(3.4), 14, 24.6] {
+        lines.move(to: pt(x, 12))
+        lines.addLine(to: pt(14, 23))
+    }
+    dropPath.addPath(lines.copy(strokingWithWidth: 0.9 * k, lineCap: .round, lineJoin: .round, miterLimit: 4))
+    dropPath.addEllipse(in: CGRect(x: pt(14, 23).x - 1.9 * k, y: pt(14, 23).y - 1.2 * k, width: 3.8 * k, height: 3.8 * k))
 
     // Drop shadow under the Drop mark.
     ctx.saveGState()
