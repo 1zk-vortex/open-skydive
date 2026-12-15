@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://anil-matcha.github.io/open-skydive/sitemap.xml
