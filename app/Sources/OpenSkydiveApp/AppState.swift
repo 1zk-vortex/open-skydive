@@ -291,6 +291,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// "Use my Claude plan": is the user's Claude Code CLI there and signed in (category only).
+    @Published var claudeSignIn: ClaudePlan.SignIn = .unchecked
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
 
@@ -598,6 +600,7 @@ final class AppState: ObservableObject {
     /// ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
+        if name == ClaudePlan.providerName { setUseClaudePlan(true); return }
         guard provider != name else { return }
         if name == "Demo" {
             useDemoModel()

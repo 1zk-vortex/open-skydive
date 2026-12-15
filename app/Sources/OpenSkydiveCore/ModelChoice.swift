@@ -37,6 +37,7 @@ public enum ModelChoice {
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
     /// a provider whose key is already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
+                             claude: ClaudePlan.SignIn = .unchecked,
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
@@ -44,6 +45,10 @@ public enum ModelChoice {
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so OpenSkydive can use that plan with no API key.")
+        }
+        if claude.usable {
+            return Offer(provider: ClaudePlan.providerName, title: "Use my Claude plan",
+                         note: why + " You are signed in to Claude in the Claude Code CLI, so OpenSkydive can use that plan with no API key.")
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
             return Offer(provider: ready.name, title: "Use \(ready.name)",
@@ -65,7 +70,8 @@ public enum ModelChoice {
     /// but never the Demo model (the user already chose a real one).
     public static func providerAfterChatGPTOff(previous: String?) -> String {
         guard let previous, BrainLaunch.providers.contains(where: { $0.name == previous }),
-              !BrainLaunch.provider(named: previous).scripted, previous != ChatGPTPlan.providerName
+              !BrainLaunch.provider(named: previous).scripted, previous != ChatGPTPlan.providerName,
+              previous != ClaudePlan.providerName
         else { return "OpenAI" }
         return previous
     }

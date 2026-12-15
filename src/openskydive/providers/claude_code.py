@@ -84,7 +84,7 @@ def user_message_line(text: str, images: Sequence[Frame]) -> str:
 def build_argv(claude: str, model: str, system: str) -> list[str]:
     argv = [claude, "-p", "--verbose", "--include-partial-messages",
             "--input-format", "stream-json", "--output-format", "stream-json", *LOCKDOWN_ARGS]
-    if model:
+    if model and model != "default":
         argv += ["--model", model]
     if system:
         argv += ["--system-prompt", system]
@@ -108,8 +108,8 @@ class ClaudeCodeProvider:
     supports_audio_in = False
 
     def __init__(self, model: str = "", config=None) -> None:
-        self.model = model
-        self.name = f"claudecode:{model}" if model else "claudecode"
+        self.model = "" if model == "default" else model
+        self.name = f"claudecode:{self.model}" if self.model else "claudecode"
         self.timing = StreamTiming()
         self._config = config
 

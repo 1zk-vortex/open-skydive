@@ -304,12 +304,13 @@ struct OnboardingView: View {
 
     // MARK: - 2. Model
 
-    enum ModelKind { case chatgpt, openai, other, local, demo }
+    enum ModelKind { case chatgpt, claude, openai, other, local, demo }
     static let otherProviders = ["OpenRouter", "Anthropic", "Gemini"]
 
     var kind: ModelKind {
         switch state.provider {
         case ChatGPTPlan.providerName: return .chatgpt
+        case ClaudePlan.providerName: return .claude
         case "OpenAI": return .openai
         case "Local": return .local
         case "Demo": return .demo
@@ -352,6 +353,13 @@ struct OnboardingView: View {
                          footnote: dataLine(ChatGPTPlan.providerName), selected: kind == .chatgpt,
                          enabled: kind == .chatgpt || state.chatgptSignIn.usable) { pick(ChatGPTPlan.providerName) }
                 .disabled(kind != .chatgpt && !state.chatgptSignIn.usable)
+            OBChoiceCard(icon: "sparkles", title: "Claude plan",
+                         line: state.claudeSignIn.usable || kind == .claude
+                            ? "Your Claude subscription, through the Claude Code CLI. No API key."
+                            : state.claudeSignIn.summary,
+                         footnote: dataLine(ClaudePlan.providerName), selected: kind == .claude,
+                         enabled: kind == .claude || state.claudeSignIn.usable) { pick(ClaudePlan.providerName) }
+                .disabled(kind != .claude && !state.claudeSignIn.usable)
             OBChoiceCard(icon: "key.fill", title: "OpenAI key", line: "Your own API key, kept in the Keychain.",
                          footnote: dataLine("OpenAI"), selected: kind == .openai) { pick("OpenAI") }
             OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "OpenRouter, Anthropic or Gemini, with your key.",
@@ -361,7 +369,12 @@ struct OnboardingView: View {
         }
         modelDetail.padding(.top, 14)
             // Look for a signed-in Codex CLI only when this page shows (runs `codex login status`).
-            .onAppear { if state.chatgptSignIn == .unchecked && !isStatic { state.checkChatGPTPlan() } }
+            .onAppear {
+                if !isStatic {
+                    if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() }
+                    if state.claudeSignIn == .unchecked { state.checkClaudePlan() }
+                }
+            }
     }
 
     @ViewBuilder var modelDetail: some View {
@@ -373,6 +386,13 @@ struct OnboardingView: View {
                     Text(state.chatgptSignIn.summary).font(.callout).foregroundStyle(OB.ink2)
                     Button("Check again") { state.checkChatGPTPlan() }.buttonStyle(OBTextButton(accent: true))
                         .obControl("Check again", hint: "Asks the Codex CLI again whether it is signed in")
+                }
+            case .claude:
+                HStack(spacing: 10) {
+                    OBStatusTag(on: state.claudeSignIn.usable, onText: "Signed in", offText: "Not signed in")
+                    Text(state.claudeSignIn.summary).font(.callout).foregroundStyle(OB.ink2)
+                    Button("Check again") { state.checkClaudePlan() }.buttonStyle(OBTextButton(accent: true))
+                        .obControl("Check again", hint: "Asks the Claude Code CLI again whether it is signed in")
                 }
             case .openai, .other:
                 if kind == .other {
