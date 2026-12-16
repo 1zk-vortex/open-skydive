@@ -427,11 +427,23 @@ def leak_needles(root: Path = ROOT, home: str | None = None) -> list[bytes]:
     return out
 
 
+def is_third_party(rel: Path) -> bool:
+    """A file of a third-party wheel in the bundled brain's site-packages.
+    Upstream builds embed their own CI paths (on GitHub runners, /Users/runner,
+    which is also this runner's home), so those files are not ours to check;
+    OpenSkydive's own package and metadata still are."""
+    parts = rel.parts
+    if "site-packages" not in parts:
+        return False
+    inside = parts[parts.index("site-packages") + 1 :]
+    return bool(inside) and inside[0] != "openskydive" and not inside[0].startswith("openskydive-")
+
+
 def leaks(app: Path, needles: list[bytes]) -> list[str]:
-    """Files under `app` that contain any needle (relative paths)."""
+    """Files of ours under `app` that contain any needle (relative paths)."""
     found = []
     for p in sorted(app.rglob("*")):
-        if p.is_symlink() or not p.is_file():
+        if p.is_symlink() or not p.is_file() or is_third_party(p.relative_to(app)):
             continue
         data = p.read_bytes()
         if any(n in data for n in needles):
