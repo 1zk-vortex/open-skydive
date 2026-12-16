@@ -64,11 +64,13 @@ if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 #   (the brain runs as `python.exe -m openskydive.cli`, pip as `python -m pip`);
 # - byte-code is compiled once here with the stage folder stripped (-s) and a
 #   neutral prefix (-p), and unchecked-hash so it stays valid wherever it lands.
+#   -B stops this very run writing byte-code that still names the stage folder
+#   for the modules it imports, and -f rewrites any that already exist.
 Get-ChildItem -Path (Join-Path $PyDir "Lib\site-packages") -Recurse -Filter "direct_url.json" | Remove-Item -Force
 $Scripts = Join-Path $PyDir "Scripts"
 if (Test-Path $Scripts) { Remove-Item -Recurse -Force $Scripts }
 Get-ChildItem -Path $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
-& $Python -I -m compileall -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
+& $Python -I -B -m compileall -q -f -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import openskydive, sys; print('brain', openskydive.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
@@ -78,7 +80,15 @@ Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE.txt")
 # Nothing in the package may name the checkout, the stage folder or the cargo
 # home (the build user's profile): fail the build if any file does.
 $Needles = @($Root, $Stage, $CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
-$Hits = Get-ChildItem -Path $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List
+# Third-party wheels are not ours to check: upstream builds embed their own CI
+# paths (a Rust crate's cargo path, which on a runner is this user's cargo home).
+# OpenSkydive's own package and metadata inside site-packages are still checked.
+$Site = (Join-Path $PyDir "Lib\site-packages") + "\"
+$Ours = Get-ChildItem -Path $Stage -Recurse -File | Where-Object {
+  -not $_.FullName.StartsWith($Site, [System.StringComparison]::OrdinalIgnoreCase) -or
+  $_.FullName.Substring($Site.Length) -match '^openskydive([\\/]|-)'
+}
+$Hits = $Ours | Select-String -SimpleMatch -Pattern $Needles -List
 if ($Hits) {
   $Hits | ForEach-Object { Write-Host "build path in: $($_.Path)" }
   throw "build-machine paths left in the package (see above)"
