@@ -8,6 +8,8 @@
 
 <p align="center"><b>Say what you want. Your Mac does it.</b></p>
 
+<p align="center"><img src="assets/openskydive-cover.png" alt="Open Skydive: a voice-and-screen agent for macOS, Windows and Linux" width="720"></p>
+
 Open Skydive is an open-source voice-and-screen agent. It watches your screen, listens to you (or reads what you type), and drives the mouse and keyboard to get the job done. It works with the model you already have: an API key from OpenAI, Anthropic, Google, OpenRouter or DeepSeek, a model running on your own machine, or your existing **ChatGPT** or **Claude** subscription through the Codex and Claude Code command-line tools, with no API key at all.
 
 ## Install
