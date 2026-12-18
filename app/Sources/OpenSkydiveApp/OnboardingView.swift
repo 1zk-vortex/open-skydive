@@ -17,11 +17,13 @@ struct OnboardingView: View {
     @StateObject var mic = MicrophonePermission()
     @State var flow: OnboardingFlow
     @State var keyDraft = KeychainDraft()
+    @StateObject var keyCheck = APIKeyCheck()
     @State var apps: [String] = []
     @State var guide: GuidePhase
     @State var guideTask: Task<Void, Never>?
     @State var launchAtLogin = false
     @State var launchNote: String?
+    @State var welcomePreview = false
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -141,7 +143,12 @@ struct OnboardingView: View {
     var welcome: some View {
         ZStack {
             OB.sky(scheme)
-            WelcomeArt(reduceMotion: reduceMotion || isStatic).accessibilityHidden(true)
+            if welcomePreview {
+                PracticeStage(phase: guide).accessibilityHidden(true)
+                    .offset(y: -120)
+            } else {
+                WelcomeArt(reduceMotion: reduceMotion || isStatic).accessibilityHidden(true)
+            }
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 Text("OpenSkydive")
@@ -149,19 +156,44 @@ struct OnboardingView: View {
                     .foregroundStyle(OB.heroInk)
                     .obLabel("OpenSkydive")
                     .accessibilityAddTraits(.isHeader)
-                Text("Say what you want done.\nOpenSkydive sees your screen and does it.")
+                Text(welcomePreview
+                     ? "A scripted preview, on a practice screen.\nNo permissions, capture, model or network."
+                     : "Say what you want done.\nOpenSkydive sees your screen and does it.")
                     .font(.system(size: subtitleSize * 1.35, weight: .medium))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(OB.heroInk)
                     .padding(.top, 10)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(primaryTitle) { primary() }
-                    .buttonStyle(OBPrimaryButton())
-                    .keyboardShortcut(.defaultAction)
-                    .obControl(primaryTitle, hint: "Starts setup: six short steps. Return also does this.")
-                    .padding(.top, 28)
+                if welcomePreview {
+                    Text("Preview: \(guide.caption)")
+                        .font(.system(.callout, weight: .medium)).foregroundStyle(OB.heroInk)
+                        .obLabel("Preview: \(guide.caption)")
+                        .padding(.top, 14)
+                    HStack(spacing: 18) {
+                        Button(guide == .done ? "Play again" : "Run preview") { runGuide(speakWhenDone: false) }
+                            .buttonStyle(OBPrimaryButton())
+                            .disabled(guide.running)
+                            .obControl(guide == .done ? "Play preview again" : "Run no-permission preview",
+                                       hint: "Plays a scripted practice on a built-in screen. No permission, capture, model or network is used.")
+                        Button("Back to welcome", action: closeWelcomePreview)
+                            .buttonStyle(OBTextButton())
+                            .obControl("Back to welcome", hint: "Returns to setup without changing settings or asking for permissions")
+                    }
+                    .padding(.top, 18)
+                } else {
+                    Button(primaryTitle) { primary() }
+                        .buttonStyle(OBPrimaryButton())
+                        .keyboardShortcut(.defaultAction)
+                        .obControl(primaryTitle, hint: "Starts setup: six short steps. Return also does this.")
+                        .padding(.top, 28)
+                    Button("Preview without permissions", action: showWelcomePreview)
+                        .buttonStyle(OBTextButton(accent: true))
+                        .obControl("Preview without permissions",
+                                   hint: "Shows a scripted practice on a built-in screen. No permissions, screen capture, model or network.")
+                        .padding(.top, 6)
+                }
                 Spacer(minLength: 0)
-                Text("Six short steps. Change anything later in Settings.")
+                Text(welcomePreview ? "This practice stays inside the preview window." : "Six short steps. Change anything later in Settings.")
                     .font(.system(.callout, weight: .medium)).foregroundStyle(OB.heroInk)
                     .padding(.bottom, 26)
             }
@@ -324,17 +356,25 @@ struct OnboardingView: View {
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
-        let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
+        let model = provider == state.provider ? state.model : state.defaultModel(for: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
-        return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      decider: state.configuredDecider, deciderKeyAvailable: state.deciderKeyAvailable)
+        let textOnlyDecider = state.configuredDecider.split(separator: ":", maxSplits: 1).first?.lowercased() == "nemotron"
+            ? Disclosure.deciderCompany(state.configuredDecider) : nil
+        let named = textOnlyDecider.map { recipient in r.filter { $0 != recipient } } ?? r
+        let base = named.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(named))"
+        return textOnlyDecider.map { base + ". Safety-check text only goes to \($0), not screenshots or audio." } ?? base
     }
 
     func pick(_ name: String) {
         let before = state.provider
         state.chooseModel(name)  // restarts a running brain (Run onboarding again)
-        if state.provider != before { keyDraft = KeychainDraft() }
+        if state.provider != before {
+            keyDraft = KeychainDraft()
+            keyCheck.cancel()
+        }
     }
 
     var otherName: String { kind == .other ? state.provider : "OpenRouter" }
@@ -379,6 +419,10 @@ struct OnboardingView: View {
 
     @ViewBuilder var modelDetail: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let benchmark = ModelBenchmarks.best(), benchmark.vendor == chosen.vendor, benchmark.model == state.model {
+                Text("Best benchmark result on this Mac · \(benchmark.resultLine)")
+                    .font(.callout).foregroundStyle(OB.action)
+            }
             switch kind {
             case .chatgpt:
                 HStack(spacing: 10) {
@@ -427,7 +471,10 @@ struct OnboardingView: View {
             HStack(spacing: 10) {
                 if hasKey && !keyDraft.replacing {
                     OBStatusTag(on: true, onText: "Key saved in Keychain")
-                    Button("Replace") { keyDraft.beginReplacement() }.buttonStyle(OBTextButton(accent: true))
+                    Button("Replace") {
+                        keyCheck.cancel()
+                        keyDraft.beginReplacement()
+                    }.buttonStyle(OBTextButton(accent: true))
                         .obControl("Replace key", hint: "Paste a new \(chosen.name) key")
                 } else {
                     Group {
@@ -436,18 +483,27 @@ struct OnboardingView: View {
                         } else {
                             SecureField("Paste your \(chosen.name) key", text: $keyDraft.value)
                                 .textFieldStyle(.roundedBorder).font(.body)
+                                .disabled(keyCheck.checking)
+                                .onChange(of: keyDraft.value) { _, _ in keyCheck.cancel() }
                                 .onSubmit(saveKey)
                         }
                     }
-                    .obControl("\(chosen.name) API key", hint: "Saved to the login Keychain, never to a file. Return saves it.")
-                    Button("Save key", action: saveKey).buttonStyle(OBSecondaryButton()).disabled(!keyDraft.canSave)
-                        .obControl("Save key", hint: "Saves the key to the login Keychain")
+                    .obControl("\(chosen.name) API key", hint: "Checked with the provider before it is saved to the login Keychain")
+                    Button(keyCheck.checking ? "Checking…" : "Check & Save key", action: saveKey)
+                        .buttonStyle(OBSecondaryButton()).disabled(!keyDraft.canSave || keyCheck.checking)
+                        .obControl("Check and save key", hint: "Checks the provider key, then saves it to the login Keychain")
                 }
+            }
+            if let message = keyCheck.message {
+                Text(message).font(.callout).foregroundStyle(keyCheck.verified ? OB.action : OB.ink2)
+                    .textSelection(.enabled)
             }
             if keyDraft.saveFailed {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
+            Text("The check contacts \(chosen.name) without sending a model prompt. The key is saved only after verification succeeds.")
+                .font(.callout).foregroundStyle(OB.ink2)
             Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
         }
@@ -471,8 +527,15 @@ struct OnboardingView: View {
 
     func saveKey() {
         guard let account = chosen.keyAccount else { return }
-        if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
-            state.keySaved(account: account)
+        let submitted = keyDraft.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerName = chosen.name
+        keyCheck.check(vendor: providerName, account: account, key: submitted) { valid in
+            guard valid, chosen.name == providerName, chosen.keyAccount == account,
+                  keyDraft.value.trimmingCharacters(in: .whitespacesAndNewlines) == submitted else { return }
+            if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+                state.keySaved(account: account)
+                keyCheck.saved()
+            }
         }
     }
 
@@ -778,7 +841,20 @@ struct OnboardingView: View {
         }
     }
 
-    func runGuide() {
+    func showWelcomePreview() {
+        guideTask?.cancel()
+        guide = .idle
+        welcomePreview = true
+        runGuide(speakWhenDone: false)
+    }
+
+    func closeWelcomePreview() {
+        guideTask?.cancel()
+        guide = .idle
+        welcomePreview = false
+    }
+
+    func runGuide(speakWhenDone: Bool = true) {
         guideTask?.cancel()
         guideTask = Task { @MainActor in
             for phase in GuidePhase.script {
@@ -786,7 +862,7 @@ struct OnboardingView: View {
                 AccessibilityNotification.Announcement(phase.caption).post()
                 do { try await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1100)) } catch { return }
             }
-            if state.voiceOn { state.playTestReply("Found one result: Jev Lindqvist.") }
+            if speakWhenDone, state.voiceOn { state.playTestReply("Found one result: Jev Lindqvist.") }
         }
     }
 

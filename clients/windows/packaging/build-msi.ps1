@@ -3,7 +3,7 @@
   Build the OpenSkydive MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of openskydive-windows.
+  1. cargo build --locked --release of the Windows client and desktop UI.
   2. A standalone CPython (python-build-standalone "install_only" archive for
      x86_64-pc-windows-msvc), checked against the SHA-256 you pass.
   3. The brain installed into it from this checkout with its exactly pinned
@@ -39,10 +39,11 @@ Write-Host "1/4 client (release)"
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $env:RUSTFLAGS = "--remap-path-prefix=$Root=openskydive --remap-path-prefix=$CargoHome=cargo"
-cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p openskydive-windows --bin openskydive-windows
+cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p openskydive-windows --bin openskydive-windows -p openskydive-desktop --bin openskydive-desktop
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 Remove-Item Env:RUSTFLAGS
 Copy-Item (Join-Path $Root "clients\target\release\openskydive-windows.exe") (Join-Path $Stage "bin")
+Copy-Item (Join-Path $Root "clients\target\release\openskydive-desktop.exe") (Join-Path $Stage "bin")
 
 Write-Host "2/4 standalone Python, checked"
 $Archive = Join-Path $Out "python.tar.gz"
@@ -53,10 +54,12 @@ tar -xzf $Archive -C (Join-Path $Stage "brain")
 if ($LASTEXITCODE -ne 0) { throw "cannot extract the Python archive" }
 $Python = Join-Path $Stage "brain\python\python.exe"
 if (-not (Test-Path $Python)) { throw "the archive has no python\python.exe (use an install_only build)" }
+& $Python -I -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)"
+if ($LASTEXITCODE -ne 0) { throw "the speech runtime needs Python 3.12 or 3.13" }
 
 Write-Host "3/4 brain and its pinned dependencies (wheels only)"
 $PyDir = Join-Path $Stage "brain\python"
-& $Python -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile --no-warn-script-location --only-binary=:all: $Root
+& $Python -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile --no-warn-script-location --only-binary=:all: "${Root}[local-stt]"
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
@@ -75,6 +78,8 @@ if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import openskydive, sys; print('brain', openskydive.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 Copy-Item (Join-Path $Here "openskydive-brain.cmd") $Stage
+Copy-Item (Join-Path $Here "openskydive-speech-model.cmd") (Join-Path $Stage "bin")
+Copy-Item (Join-Path $Here "openskydive-run.cmd") (Join-Path $Stage "bin")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE.txt")
 
 # Nothing in the package may name the checkout, the stage folder or the cargo

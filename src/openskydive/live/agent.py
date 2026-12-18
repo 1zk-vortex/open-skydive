@@ -40,6 +40,8 @@ Tools:
 - act(lines): run OpenSkydive command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    open "Notepad"     for Windows app launches (supports Notepad, Calculator, Paint)
+    close "Notepad"    ask a matching Windows app window to close
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); OpenSkydive locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -50,6 +52,8 @@ Tools:
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+
+On Windows, when asked to open an app, use `open "AppName"` as the first action. This resolves exact app names from the Start menu. For a multi-step request such as opening Notepad and writing text, open the app, wait for it to appear, then carry out the requested typing. Use `close "AppName"` to close a visible matching app window; normal save prompts remain in the app.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -582,6 +586,11 @@ class LiveAgent:
         return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
+        if getattr(self.decider, "text_only", False):
+            return {
+                "ok": False,
+                "error": "This decision model cannot inspect the screen; choose a vision-capable decision model for Live checks.",
+            }
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)

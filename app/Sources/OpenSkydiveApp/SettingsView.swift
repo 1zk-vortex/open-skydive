@@ -5,11 +5,12 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", readiness = "Readiness", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
+            case .readiness: return ("checkmark.seal.fill", P.landed)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
@@ -41,6 +42,11 @@ struct SettingsView: View {
             Group {
                 switch pane ?? .general {
                 case .general: general
+                case .readiness:
+                    AppReadinessView(state: state,
+                                     openModels: { pane = .models },
+                                     openPrivacy: { pane = .privacy },
+                                     openShortcuts: { pane = .shortcuts })
                 case .models: models
                 case .safety: safety
                 case .privacy: privacy
@@ -157,6 +163,20 @@ struct SettingsView: View {
             if let note = state.brainNote {
                 Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
             }
+            if let recommendation = ModelBenchmarks.best(), let name = recommendation.appProviderName {
+                LabeledContent("Best benchmarked model") {
+                    Button("Use \(recommendation.vendor):\(recommendation.model)") {
+                        state.provider = name
+                        state.model = recommendation.model
+                        state.brainSettingsChanged()
+                    }
+                }
+                Text("\(recommendation.resultLine). Ranked by task success first, then latency and cost.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            } else {
+                Text("Run `openskydive bench live --modes planner --planner vendor:model --runs 3` once per model. The fixture task and its screenshots go to that model; results stay on this Mac.")
+                    .font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            }
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
@@ -168,7 +188,7 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
+                        state.model = state.defaultModel(for: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
@@ -199,6 +219,7 @@ struct SettingsView: View {
 
     @State var keyDraft = KeychainDraft()
     @State var keyAccount = "OPENAI_API_KEY"
+    @StateObject var keyCheck = APIKeyCheck()
 
     var models: some View {
         Form {
@@ -209,22 +230,44 @@ struct SettingsView: View {
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
+                    keyCheck.cancel()
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
+                        Button("Replace") {
+                            keyCheck.cancel()
+                            keyDraft.beginReplacement()
+                        }
                     }
                 } else {
                     HStack {
                         SecureField("Paste the key", text: $keyDraft.value)
-                        Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
+                            .disabled(keyCheck.checking)
+                            .onChange(of: keyDraft.value) { _, _ in keyCheck.cancel() }
+                        Button(keyCheck.checking ? "Checking…" : "Check & Save") {
+                            guard let provider = BrainLaunch.providers.first(where: { $0.keyAccount == keyAccount }) else { return }
+                            let submitted = keyDraft.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let account = keyAccount
+                            keyCheck.check(vendor: provider.name, account: account, key: submitted) { valid in
+                                guard valid, keyAccount == account,
+                                      keyDraft.value.trimmingCharacters(in: .whitespacesAndNewlines) == submitted else { return }
+                                if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+                                    state.keySaved(account: account)
+                                    keyCheck.saved()
+                                }
                             }
-                        }.disabled(!keyDraft.canSave)
+                        }
+                        .disabled(!keyDraft.canSave || keyCheck.checking)
                     }
                 }
+                if let message = keyCheck.message {
+                    Text(message).font(T.callout)
+                        .foregroundStyle(keyCheck.verified ? P.landed : P.ink2)
+                        .textSelection(.enabled)
+                }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+                Text("Check & Save contacts the selected provider to verify the key. It does not send a model prompt. The key is saved only after verification succeeds.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 Text("Keys stay in your login Keychain. OpenSkydive hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
@@ -348,23 +391,7 @@ struct SettingsView: View {
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
-            Section(header: FormHeader("Speech to text")) {
-                Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                    }
-                }
-                Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
-                    state.voiceLanguage = code
-                    state.brainSettingsChanged()
-                })) {
-                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
-                }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain OpenSkydive starts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
-            }
+            SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -438,14 +465,70 @@ struct SettingsView: View {
     }
 
     @State var memoryContents = MemoryStore.Contents()
+    @State var appNoteApp = ""
+    @State var appNoteDraft = ""
+    @State var appNoteError: String?
+
+    var noteAppChoices: [String] {
+        let savedApps = memoryContents.appNotes.map(\.app)
+        let selectedApp = state.privateApp.isEmpty ? [] : [state.privateApp]
+        return Array(Set(Self.appChoices(appNoteApp) + savedApps + selectedApp))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
 
     var memorySection: some View {
         Section(header: FormHeader("Memory")) {
             Toggle(isOn: $state.companion.memoryEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember my recent tasks and preferences")
-                    Text("Kept only on this Mac in ~/.openskydive/memory.json (readable by you alone). A short summary goes to the model you picked with each request, so it plans with your context. Nothing else leaves the Mac.")
+                    Text("Kept only on this Mac in ~/.openskydive/memory.json (readable by you alone). A short summary goes to the model you picked with each request. App-only notes are included only when Private mode targets that app.")
                         .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Note applies only in", selection: $appNoteApp) {
+                    Text("Choose an app").tag("")
+                    ForEach(noteAppChoices, id: \.self) { Text($0).tag($0) }
+                }
+                .onChange(of: appNoteApp) { _, app in
+                    appNoteDraft = state.memory.appNote(for: app)?.text ?? ""
+                    appNoteError = nil
+                }
+                TextField("A note for this app", text: $appNoteDraft, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(appNoteApp.isEmpty)
+                HStack {
+                    Button("Save app note") {
+                        if let error = state.saveAppNote(appNoteDraft, for: appNoteApp) {
+                            appNoteError = error
+                        } else {
+                            memoryContents = state.memory.load()
+                            appNoteDraft = state.memory.appNote(for: appNoteApp)?.text ?? ""
+                            appNoteError = nil
+                        }
+                    }
+                    .disabled(appNoteApp.isEmpty || appNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Remove note") {
+                        if let error = state.removeAppNote(for: appNoteApp) {
+                            appNoteError = error
+                        } else {
+                            memoryContents = state.memory.load()
+                            appNoteDraft = ""
+                            appNoteError = nil
+                        }
+                    }
+                    .disabled(appNoteApp.isEmpty || state.memory.appNote(for: appNoteApp) == nil)
+                    if let appNoteError { Text(appNoteError).font(T.caption).foregroundStyle(.red) }
+                }
+                Text("App notes stay on this Mac and are limited to 500 characters. They are sent only in Private mode when this app is the selected target; whole-screen mode does not include them.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            if !memoryContents.appNotes.isEmpty {
+                ForEach(memoryContents.appNotes) { note in
+                    LabeledContent("\(note.app) only") {
+                        Text(note.text).font(T.callout).lineLimit(2).textSelection(.enabled)
+                    }
                 }
             }
             if memoryContents.isEmpty {
@@ -461,10 +544,18 @@ struct SettingsView: View {
             Button("Clear memory") {
                 state.clearMemory()
                 memoryContents = state.memory.load()
+                appNoteDraft = ""
+                appNoteError = nil
             }
             .disabled(memoryContents.isEmpty)
         }
-        .onAppear { memoryContents = state.memory.load() }
+        .onAppear {
+            memoryContents = state.memory.load()
+            if appNoteApp.isEmpty {
+                appNoteApp = !state.privateApp.isEmpty ? state.privateApp : (memoryContents.appNotes.first?.app ?? "")
+            }
+            appNoteDraft = state.memory.appNote(for: appNoteApp)?.text ?? ""
+        }
     }
 
     var about: some View {

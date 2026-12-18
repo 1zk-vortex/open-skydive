@@ -48,6 +48,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    "nemotron": "http://127.0.0.1:8000/v1",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -224,6 +225,10 @@ class Config:
             if os.environ.get(name):
                 return name
         return None
+
+    def has_api_key(self, vendor: str) -> bool:
+        """Whether a key is present, without returning its value or env name."""
+        return any(name in os.environ for name in self.key_envs.get(vendor, []))
 
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)

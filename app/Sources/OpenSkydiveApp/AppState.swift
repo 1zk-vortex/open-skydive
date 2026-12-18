@@ -133,7 +133,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
-    @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
+    @Published var provider: String {
+        didSet { defaults.set(provider, forKey: "provider"); recordReadiness() }
+    }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
@@ -173,14 +175,16 @@ final class AppState: ObservableObject {
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
-    @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
+    @Published var captureMode: CaptureMode {
+        didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode); recordReadiness() }
+    }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
     /// The companies the user accepted in the disclosure (what OpenSkydive
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
     /// goes there.
     @Published var consent: Disclosure.Consent {
-        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
+        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients"); recordReadiness() }
     }
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
@@ -208,6 +212,8 @@ final class AppState: ObservableObject {
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
+    /// Installed on-device speech model; empty means cloud speech, unless `voiceLocal` selects the local server.
+    @Published var speechModel: String { didSet { defaults.set(speechModel, forKey: "speechModel") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
@@ -264,6 +270,8 @@ final class AppState: ObservableObject {
     var shortcutsChanged: (() -> Void)?
     /// A shortcut another app or macOS already holds, in plain words.
     @Published var shortcutNote: String?
+    /// Whether the app successfully registered its push-to-talk hotkey.
+    @Published var talkShortcutRegistered: Bool?
     /// Why the open shortcut does not work on this Mac (set when shortcuts
     /// are registered); nil when it works. Settings and onboarding show it.
     @Published var openShortcutNote: String?
@@ -279,7 +287,11 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off { didSet { recordReadiness() } }
+    /// Last real captured screen frame. Blank self-test frames never set this.
+    @Published var lastScreenFrameAt: Date?
+    private var lastReadinessFrameRecord: Date?
+    var hasRecentScreenFrame: Bool { hasRecentScreenFrame(at: Date()) }
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
@@ -290,9 +302,9 @@ final class AppState: ObservableObject {
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
-    @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked { didSet { recordReadiness() } }
     /// "Use my Claude plan": is the user's Claude Code CLI there and signed in (category only).
-    @Published var claudeSignIn: ClaudePlan.SignIn = .unchecked
+    @Published var claudeSignIn: ClaudePlan.SignIn = .unchecked { didSet { recordReadiness() } }
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
 
@@ -342,8 +354,15 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? OpenSkydive.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let benchmarkDefault = d === UserDefaults.standard ? ModelBenchmarks.best() : nil
+        let initialProvider = d.string(forKey: "provider") ?? benchmarkDefault?.appProviderName ?? "OpenAI"
+        provider = initialProvider
+        let providerBenchmark = d === UserDefaults.standard
+            ? ModelBenchmarks.recommendation(for: BrainLaunch.provider(named: initialProvider).vendor)?.model
+            : nil
+        model = d.string(forKey: "model")
+            ?? providerBenchmark
+            ?? BrainLaunch.provider(named: initialProvider).defaultModel
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -363,6 +382,7 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
+        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
@@ -385,6 +405,59 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        recordReadiness()
+    }
+
+    /// Record only app setup categories so `openskydive doctor` can distinguish
+    /// this app's permissions from the terminal's grants.
+    func recordReadiness(at now: Date = Date()) {
+        let screenFramesSeen = hasRecentScreenFrame(at: now)
+        let modelSetup: String
+        let selected = BrainLaunch.provider(named: provider)
+        if let account = selected.keyAccount {
+            modelSetup = keyIsSaved(account) ? "ready" : "attention"
+        } else if selected.vendor == "chatgpt" {
+            modelSetup = chatgptSignIn.usable ? "ready" : (chatgptSignIn == .unchecked ? "checking" : "attention")
+        } else if selected.vendor == "claudecode" {
+            modelSetup = claudeSignIn.usable ? "ready" : (claudeSignIn == .unchecked ? "checking" : "attention")
+        } else {
+            modelSetup = selected.vendor == "fake" ? "attention" : "ready"
+        }
+        let microphone: String
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: microphone = "allowed"
+        case .denied: microphone = "denied"
+        case .restricted: microphone = "restricted"
+        case .notDetermined: microphone = "not-asked"
+        @unknown default: microphone = "unknown"
+        }
+        let brainState: String
+        switch status {
+        case .off: brainState = "off"
+        case .connecting: brainState = "connecting"
+        case .connected: brainState = "connected"
+        case .unreachable(_): brainState = "unreachable"
+        }
+        AppReadinessRecord.write(AppReadinessRecord(
+            checkedAt: now,
+            appVersion: OpenSkydive.version,
+            screenRecording: CGPreflightScreenCaptureAccess(),
+            screenFramesSeen: screenFramesSeen,
+            screenFrameAt: lastScreenFrameAt,
+            accessibility: AXIsProcessTrusted(),
+            microphone: microphone,
+            provider: selected.name,
+            modelSetup: modelSetup,
+            brain: brainState,
+            disclosureAccepted: disclosureAccepted,
+            talkShortcutRegistered: talkShortcutRegistered
+        ))
+    }
+
+    func hasRecentScreenFrame(at now: Date) -> Bool {
+        guard let lastScreenFrameAt else { return false }
+        let age = now.timeIntervalSince(lastScreenFrameAt)
+        return age >= 0 && age <= 5
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -399,7 +472,9 @@ final class AppState: ObservableObject {
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, localModel: speechModel, language: voiceLanguage).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -414,7 +489,18 @@ final class AppState: ObservableObject {
     /// to its model, so turning it on ends Live; then restart our brain.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
+        if on { speechModel = "" }
         if on && live { endLive(notify: true) }
+        brainSettingsChanged()
+    }
+
+    /// Select one of the installed on-device models, or empty for cloud STT.
+    func setSpeechModel(_ id: String) {
+        guard id.isEmpty || LocalSpeechModel.named(id) != nil else { return }
+        guard speechModel != id || voiceLocal else { return }
+        voiceLocal = false
+        speechModel = id
+        if !id.isEmpty && live { endLive(notify: true) }
         brainSettingsChanged()
     }
 
@@ -426,18 +512,37 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, decider: configuredDecider,
+                              deciderKeyAvailable: deciderKeyAvailable)
+    }
+
+    var configuredDecider: String {
+        Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: userConfigText)
+    }
+
+    var deciderKeyAvailable: Bool {
+        guard let account = BrainLaunch.deciderKeyAccount(configuredDecider) else { return false }
+        let inheritedKey = ProcessInfo.processInfo.environment[account]?.isEmpty == false
+        return KeychainStore.has(account: account) || inheritedKey
+    }
+
+    private var userConfigText: String? {
+        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/openskydive/config.toml")
+        return try? String(contentsOf: config, encoding: .utf8)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
     var localBaseURL: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/openskydive/config.toml")
         return Disclosure.ollamaBaseURL(env: ProcessInfo.processInfo.environment,
-                                        configText: try? String(contentsOf: config, encoding: .utf8))
+                                        configText: userConfigText)
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        let textOnlyDecider = configuredDecider.split(separator: ":", maxSplits: 1).first?.lowercased() == "nemotron"
+            ? Disclosure.deciderCompany(configuredDecider) : nil
+        let recipients = textOnlyDecider.map { recipient in shownRecipients.filter { $0 != recipient } } ?? shownRecipients
+        return Disclosure.firstRun(recipients: recipients, voiceLocal: voiceStaysLocal,
+                                   memoryOn: companion.memoryEnabled, textOnlyDecider: textOnlyDecider)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -501,7 +606,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider), decider: configuredDecider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -606,9 +711,15 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            model = defaultModel(for: name)
         }
         applyBrainSettings()
+    }
+
+    /// Best local planner benchmark for this provider, or its built-in fallback.
+    func defaultModel(for name: String) -> String {
+        let benchmark = defaults === UserDefaults.standard ? ModelBenchmarks.defaultModel(for: name) : nil
+        return benchmark ?? BrainLaunch.provider(named: name).defaultModel
     }
 
     func failPending(_ why: String) {
@@ -649,6 +760,8 @@ final class AppState: ObservableObject {
             cfg.speechKey = { nil }
         }
         let s = ClientSession(config: cfg, overlay: overlay)
+        lastScreenFrameAt = nil
+        lastReadinessFrameRecord = nil
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -664,6 +777,19 @@ final class AppState: ObservableObject {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
+            }
+        }
+        s.events.frame = { [weak self, weak s] _ in
+            guard let self, let s, self.session === s, !self.quietSessions else { return }
+            let now = Date()
+            let wasRecent = self.hasRecentScreenFrame
+            let shouldUpdatePublishedFrame = self.lastScreenFrameAt.map { now.timeIntervalSince($0) >= 1 } ?? true
+            guard shouldUpdatePublishedFrame else { return }
+            self.lastScreenFrameAt = now
+            let shouldRecord = !wasRecent || (self.lastReadinessFrameRecord.map { now.timeIntervalSince($0) >= 2 } ?? true)
+            if shouldRecord {
+                self.lastReadinessFrameRecord = now
+                self.recordReadiness(at: now)
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -911,8 +1037,12 @@ final class AppState: ObservableObject {
         sendMemory()
     }
 
-    /// The planner context for the brain: the memory when on, else "".
-    var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
+    /// Global memory is always available when enabled. An app-only note is
+    /// added only for the selected Private-mode target, never in whole-screen mode.
+    var memoryContext: String {
+        guard companion.memoryEnabled else { return "" }
+        return memory.context(forApp: captureMode == .app ? sharedApp : nil)
+    }
 
     func sendMemory() {
         guard status == .connected else { return }
@@ -923,6 +1053,31 @@ final class AppState: ObservableObject {
         try? memory.clear()
         sendMemory()
         objectWillChange.send()
+    }
+
+    @discardableResult
+    func saveAppNote(_ text: String, for app: String) -> String? {
+        do {
+            try memory.setAppNote(text, for: app)
+            sendMemory()
+            objectWillChange.send()
+            return nil
+        } catch MemoryError.invalidAppNote {
+            return "Notes cannot contain passwords, secrets or API keys."
+        } catch {
+            return "Could not save the note. Check ~/.openskydive folder permissions."
+        }
+    }
+
+    func removeAppNote(for app: String) -> String? {
+        do {
+            try memory.removeAppNote(for: app)
+            sendMemory()
+            objectWillChange.send()
+            return nil
+        } catch {
+            return "Could not remove the note. Check ~/.openskydive folder permissions."
+        }
     }
 
     // MARK: - Task bookkeeping

@@ -131,7 +131,14 @@ def pinned(pyproject: Path, build: bool = False) -> dict[str, str]:
     import tomllib
 
     data = tomllib.loads(pyproject.read_text())
-    deps = data["build-system"]["requires"] if build else data["project"]["dependencies"]
+    deps = (
+        data["build-system"]["requires"]
+        if build
+        else [
+            *data["project"]["dependencies"],
+            *data["project"].get("optional-dependencies", {}).get("local-stt", []),
+        ]
+    )
     out = {}
     for d in deps:
         spec = d.split(";")[0].strip()
@@ -429,7 +436,7 @@ def leak_needles(root: Path = ROOT, home: str | None = None) -> list[bytes]:
 
 def is_third_party(rel: Path) -> bool:
     """A file of a third-party wheel in the bundled brain's site-packages.
-    Upstream builds embed their own CI paths (on GitHub runners, /Users/runner,
+    Upstream builds embed their own CI paths (in runner home directories,
     which is also this runner's home), so those files are not ours to check;
     OpenSkydive's own package and metadata still are."""
     parts = rel.parts
@@ -447,7 +454,7 @@ def leaks(app: Path, needles: list[bytes]) -> list[str]:
             continue
         data = p.read_bytes()
         if any(n in data for n in needles):
-            found.append(str(p.relative_to(app)))
+            found.append(p.relative_to(app).as_posix())
     return found
 
 
@@ -543,7 +550,10 @@ def plan(env: dict[str, str]) -> dict:
     """
     identity = env.get("OPENSKYDIVE_SIGN_ID", "").strip()
     profile = env.get("OPENSKYDIVE_NOTARY_PROFILE", "").strip()
-    key = [env.get(k, "").strip() for k in ("OPENSKYDIVE_NOTARY_KEY", "OPENSKYDIVE_NOTARY_KEY_ID", "OPENSKYDIVE_NOTARY_ISSUER")]
+    key = [
+        env.get(k, "").strip()
+        for k in ("OPENSKYDIVE_NOTARY_KEY", "OPENSKYDIVE_NOTARY_KEY_ID", "OPENSKYDIVE_NOTARY_ISSUER")
+    ]
     notary: list[str] = []
     missing: list[str] = []
     if profile:
@@ -554,7 +564,9 @@ def plan(env: dict[str, str]) -> dict:
         names = ("OPENSKYDIVE_NOTARY_KEY", "OPENSKYDIVE_NOTARY_KEY_ID", "OPENSKYDIVE_NOTARY_ISSUER")
         missing = [n for n, v in zip(names, key) if not v]
     else:
-        missing = ["OPENSKYDIVE_NOTARY_PROFILE (or OPENSKYDIVE_NOTARY_KEY, OPENSKYDIVE_NOTARY_KEY_ID, OPENSKYDIVE_NOTARY_ISSUER)"]
+        missing = [
+            "OPENSKYDIVE_NOTARY_PROFILE (or OPENSKYDIVE_NOTARY_KEY, OPENSKYDIVE_NOTARY_KEY_ID, OPENSKYDIVE_NOTARY_ISSUER)"
+        ]
     if not identity:
         return {
             "mode": "adhoc",
