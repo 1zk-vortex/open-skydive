@@ -161,6 +161,22 @@ def test_confirmations_off_never_asks():
     asyncio.run(run())
 
 
+def test_confirm_every_action_prompts_before_a_harmless_action_even_if_risk_prompts_are_off():
+    async def run():
+        async with client("background", confirmations=False, confirm_every_action=True) as (ws, s):
+            assert s.confirm_every_action is True and s.confirmations is True
+            work = asyncio.create_task(s.call("act", lines=["move 4 6"]))
+            request = await until(ws, "confirm.request")
+            assert request["summary"] == "move 4 6"
+            await send(ws, "confirm.reply", confirm_id=request["confirm_id"], approved=True)
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == "move 4 6"
+            await ack(ws, command)
+            assert await work == ["move 4 6 (ok)"]
+
+    asyncio.run(run())
+
+
 def test_consent_confirmation_and_revocation():
     async def run():
         async with client() as (ws, s):
@@ -340,7 +356,20 @@ def test_sdk_tools():
             create_connected_server_and_client_session(build(s)) as c,
         ):
             tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
+            tool_names = {t.name for t in tools}
+            assert len(tools) == 17 and all(t.description and t.inputSchema for t in tools)
+            assert {
+                "openskydive_click",
+                "openskydive_move_pointer",
+                "openskydive_drag",
+                "openskydive_type_text",
+                "openskydive_press",
+                "openskydive_scroll",
+                "openskydive_open_app",
+                "openskydive_close_app",
+            } <= tool_names
+            run_task_schema = next(t.inputSchema for t in tools if t.name == "openskydive_run_task")
+            assert run_task_schema["properties"]["check_steps"]["type"] == "boolean"
             assert (await c.call_tool("openskydive_observe", {})).content[1].mimeType == "image/jpeg"
             assert (await c.call_tool("openskydive_set_mode", {"mode": "drive"})).isError
             q = dict(name="ok", kind="predicate", instructions="Ready?")
