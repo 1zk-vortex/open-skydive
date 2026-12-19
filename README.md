@@ -138,7 +138,7 @@ Commands: `move`, `click`, `double`, `drag`, `scroll`, `type`, `press`, `wait`, 
 - It asks before anything hard to undo: sending, deleting, paying, entering credentials.
 - Dangerous shell text is refused outright.
 - Password fields are never read or sent.
-- No telemetry. Run logs stay on your machine. Frames go only to the provider you chose, so pick a local model if that is not acceptable.
+- No telemetry. Run logs stay on your machine. To debug a run, read its JSONL file in `runs/`: it records the system prompt and context of each turn, the model's reply, and each command's verdict, deny reason and error. Frames go only to the provider you chose, so pick a local model if that is not acceptable.
 
 App-only notes are managed in **Settings > Privacy > Memory** on macOS. They are sent only when Private mode targets the matching app. The Windows client manages notes with `openskydive-windows notes set|list|remove` and applies them only when launched with the matching `--private APP` target.
 
