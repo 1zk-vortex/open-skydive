@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+import types
 
 from openskydive.providers import claude_code as cc
 from openskydive.providers import get_provider
@@ -10,6 +11,28 @@ from openskydive.types import Frame, Message
 def test_child_env_drops_api_keys():
     env = cc.child_env({"PATH": "/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "sk-x", "OPENAI_API_KEY": "k", "FOO": "1"})
     assert env["PATH"] == "/bin" and "ANTHROPIC_API_KEY" not in env and "OPENAI_API_KEY" not in env and "FOO" not in env
+
+
+def test_child_env_keeps_windows_startup_vars():
+    env = cc.child_env({"SYSTEMROOT": r"C:\Windows", "USERPROFILE": r"C:\Users\u", "ANTHROPIC_API_KEY": "sk-x"})
+    assert env["SYSTEMROOT"] == r"C:\Windows" and env["USERPROFILE"] == r"C:\Users\u"
+    assert "ANTHROPIC_API_KEY" not in env
+
+
+def test_find_claude_finds_exe_on_windows(tmp_path, monkeypatch):
+    exe = tmp_path / "claude.exe"
+    exe.write_bytes(b"")
+    # Fake only the module's view of the OS: setting the real os.name breaks pathlib.
+    monkeypatch.setattr(cc, "os", types.SimpleNamespace(name="nt", environ={}, pathsep=";"))
+    monkeypatch.setattr(cc, "_candidate_dirs", lambda home: [str(tmp_path)])
+    monkeypatch.setattr(cc, "trusted_executable", lambda p: str(p) if str(p).endswith(".exe") and p.exists() else None)
+    assert cc.find_claude(env={"PATH": ""}, home=tmp_path) == str(exe)
+
+
+def test_doctor_says_claude_plan_needs_no_key():
+    from openskydive.cli import _key_vendor
+
+    assert _key_vendor("claudecode:") is None and _key_vendor("claudecode:sonnet") is None
 
 
 def test_argv_is_locked_down():
